@@ -1,0 +1,15 @@
+[project]
+name = "cw2p-com-hpdnya-cc"
+version = "0.1.0"
+description = "Class Widgets 2 central control client plugin"
+requires-python = ">=3.12"
+dependencies = [
+  "class-widgets-sdk>=0.5.0",
+  "cryptography>=45,<47",
+  "keyring>=25,<26",
+  "requests>=2.32,<3",
+]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"

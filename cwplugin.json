@@ -1,0 +1,11 @@
+{
+  "id": "com.hpdnya.cc",
+  "name": "集控",
+  "version": "0.1.0",
+  "api_version": ">=0.4.2",
+  "entry": "main.py",
+  "author": "IsHPDuwu",
+  "description": "Class Widgets 2 集控终端插件",
+  "url": "https://github.com/IsHPDuwu/cw2p-com.hpdnya.cc",
+  "readme": "README.md"
+}
