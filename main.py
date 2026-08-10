@@ -30,6 +30,7 @@ class Plugin(CW2Plugin):
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.doSync)
         self._syncing = False
+        self._sent_acknowledgements: list[dict] = []
         self._notification_provider = None
 
         self._worker.pairFinished.connect(self._on_pair_finished)
@@ -137,6 +138,9 @@ class Plugin(CW2Plugin):
             return
         self._syncing = True
         self.syncStatusChanged.emit("syncing", "正在同步...")
+        self._sent_acknowledgements = [
+            dict(item) for item in self._config.pending_acknowledgements
+        ]
         remaining = self.api.runtime.remaining_time
         runtime_title = self.api.runtime.current_title or ""
         if not runtime_title and self.api.runtime.current_subject:
@@ -157,7 +161,7 @@ class Plugin(CW2Plugin):
                     "title": runtime_title,
                     "remaining_seconds": remaining["minute"] * 60 + remaining["second"],
                 },
-                "acknowledgements": self._config.pending_acknowledgements,
+                "acknowledgements": self._sent_acknowledgements,
                 "last_error": self._config.last_error,
             },
         )
@@ -211,8 +215,13 @@ class Plugin(CW2Plugin):
                 )
                 if prepared and not managed_exists:
                     prepared = self.api.schedulemanagement.switch(managed_name)
-                updated = prepared and self.api.schedule.update(schedule["data"])
-                saved = updated and self.api.schedulemanagement.save(managed_name)
+                readonly = self.api.schedule.readonly
+                self.api.schedule.set_readonly(False)
+                try:
+                    updated = prepared and self.api.schedule.update(schedule["data"])
+                    saved = updated and self.api.schedulemanagement.save(managed_name)
+                finally:
+                    self.api.schedule.set_readonly(readonly)
                 if not saved:
                     raise RuntimeError("课表验证或保存失败")
                 self._config.schedule_revision = schedule["revision"]
@@ -229,6 +238,9 @@ class Plugin(CW2Plugin):
             completed_id_set = set(completed_ids)
             for command in data.get("commands", []):
                 command_id = command.get("command_id", "")
+                logger.info(
+                    f"[CentralControl] executing command {command_id}: {command.get('type')}"
+                )
                 if command_id in completed_id_set:
                     acknowledgements.append({"command_id": command_id, "status": "succeeded"})
                     continue
@@ -237,8 +249,26 @@ class Plugin(CW2Plugin):
                 if acknowledgement["status"] == "succeeded":
                     completed_ids.append(command_id)
                     completed_id_set.add(command_id)
+                    logger.info(f"[CentralControl] command {command_id} succeeded")
+                elif acknowledgement["status"] == "failed":
+                    logger.error(
+                        f"[CentralControl] command {command_id} failed: "
+                        f"{acknowledgement.get('message', '')}"
+                    )
                 restart_requested = restart_requested or should_restart
-            self._config.pending_acknowledgements = acknowledgements
+            pending_during_sync = [
+                item
+                for item in self._config.pending_acknowledgements
+                if item not in self._sent_acknowledgements
+            ]
+            merged_acknowledgements = {
+                item.get("command_id", ""): item for item in acknowledgements
+            }
+            for item in pending_during_sync:
+                merged_acknowledgements[item.get("command_id", "")] = item
+            self._config.pending_acknowledgements = [
+                item for command_id, item in merged_acknowledgements.items() if command_id
+            ]
             self._config.completed_command_ids = completed_ids[-500:]
             self._config.cursor = data.get("cursor", self._config.cursor)
             self._config.poll_interval_seconds = data.get("poll_interval_seconds", 10)
@@ -246,14 +276,20 @@ class Plugin(CW2Plugin):
             self._config.last_error = ""
             self.api.config.save()
             self.configChanged.emit()
-            self.syncStatusChanged.emit("success", "同步成功")
+            command_count = len(data.get("commands", []))
+            sync_message = (
+                f"同步成功，已处理 {command_count} 条指令"
+                if command_count
+                else "同步成功"
+            )
+            self.syncStatusChanged.emit("success", sync_message)
             if restart_requested:
                 QTimer.singleShot(0, self.api.application.restart)
                 return
         except Exception as exc:
             logger.exception("[CentralControl] failed to apply sync response")
             self._set_error(str(exc))
-        self._schedule_next_sync(self._config.poll_interval_seconds)
+        self._schedule_next_sync(1 if self._config.pending_acknowledgements else self._config.poll_interval_seconds)
 
     @Slot(bool, str)
     def _on_unpair_finished(self, success: bool, error: str) -> None:
@@ -284,6 +320,11 @@ class Plugin(CW2Plugin):
             self._config.last_error = f"诊断上传失败: {error}"[:1000]
         else:
             self._config.last_error = ""
+            if command_id not in self._config.completed_command_ids:
+                self._config.completed_command_ids = [
+                    *self._config.completed_command_ids,
+                    command_id,
+                ][-500:]
         pending = [
             item
             for item in self._config.pending_acknowledgements
@@ -291,28 +332,6 @@ class Plugin(CW2Plugin):
         ]
         pending.append(acknowledgement)
         self._config.pending_acknowledgements = pending
-        self.api.config.save()
-        self._schedule_next_sync(1)
-
-    def _queue_final_ack(self, command_id: str, success: bool, message: str) -> None:
-        acknowledgement = {
-            "command_id": command_id,
-            "status": "succeeded" if success else "failed",
-        }
-        if not success:
-            acknowledgement.update(error_code="update_failed", message=message[:500])
-        pending = [
-            item
-            for item in self._config.pending_acknowledgements
-            if item.get("command_id") != command_id
-        ]
-        pending.append(acknowledgement)
-        self._config.pending_acknowledgements = pending
-        if success and command_id not in self._config.completed_command_ids:
-            self._config.completed_command_ids = [
-                *self._config.completed_command_ids,
-                command_id,
-            ][-500:]
         self.api.config.save()
         self._schedule_next_sync(1)
 
@@ -374,8 +393,9 @@ class Plugin(CW2Plugin):
         command_id = command.get("command_id", "")
         try:
             command_type = command.get("type")
+            logger.debug(f"[CentralControl] command payload: {command_type} ({command_id})")
             if command_type == "refresh_status":
-                pass
+                logger.info("[CentralControl] runtime status refreshed")
             elif command_type == "restart_app":
                 return {"command_id": command_id, "status": "succeeded"}, True
             elif command_type == "upload_diagnostics":
