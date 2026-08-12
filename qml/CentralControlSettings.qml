@@ -27,7 +27,14 @@ PluginPage {
             syncMessage = message
         }
         function onPairResult(success, message) {
-            if (!success) RinWindow.showToast(qsTr("配对失败：") + message)
+            if (!success) {
+                floatLayer.createInfoBar({
+                    title: qsTr("NO"),
+                    text: qsTr("配对失败：") + message,
+                    severity: Severity.Error,
+                    timeout: 5000,
+                })
+            }
         }
     }
 
