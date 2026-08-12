@@ -5,6 +5,7 @@ from pydantic import Field
 class CentralControlConfig(ConfigBaseModel):
     server_url: str = ""
     device_id: str = ""
+    device_token: str = ""
     installation_id: str = ""
     organization_name: str = ""
     group_name: str = ""

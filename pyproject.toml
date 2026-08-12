@@ -5,7 +5,6 @@ description = "Class Widgets 2 central control client plugin"
 requires-python = ">=3.12"
 dependencies = [
   "class-widgets-sdk>=0.4.2",
-  "keyring>=25,<26",
   "requests>=2.32,<3",
 ]
 

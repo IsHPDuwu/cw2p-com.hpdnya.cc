@@ -10,7 +10,6 @@ from PySide6.QtCore import QTimer, Signal, Slot
 from ClassWidgets.SDK import CW2Plugin, NotificationLevel, PluginAPI
 
 from config import CentralControlConfig
-from credentials import CredentialStore
 from worker import NetworkWorker
 
 PLUGIN_VERSION = "0.1.0"
@@ -24,7 +23,6 @@ class Plugin(CW2Plugin):
     def __init__(self, api: PluginAPI) -> None:
         super().__init__(api)
         self._config = CentralControlConfig()
-        self._credentials = CredentialStore()
         self._worker = NetworkWorker(self)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -58,7 +56,7 @@ class Plugin(CW2Plugin):
         if self._config.applied_policy:
             self._reapply_policy()
         if self._config.paired:
-            if self._credentials.get_token(self._config.device_id):
+            if self._config.device_token:
                 self._schedule_next_sync(1)
             else:
                 self._set_error("设备凭据缺失，请解除绑定后重新配对")
@@ -123,7 +121,10 @@ class Plugin(CW2Plugin):
     def doUnpair(self) -> None:
         if not self._config.paired or self._syncing:
             return
-        token = self._credentials.get_token(self._config.device_id)
+        token = self._config.device_token
+        if not token:
+            self._set_error("设备凭据缺失")
+            return
         self._syncing = True
         self.syncStatusChanged.emit("syncing", "正在解除绑定...")
         self._worker.unpair(self._config.server_url, token)
@@ -132,7 +133,7 @@ class Plugin(CW2Plugin):
     def doSync(self) -> None:
         if not self._config.paired or self._syncing:
             return
-        token = self._credentials.get_token(self._config.device_id)
+        token = self._config.device_token
         if not token:
             self._set_error("设备凭据缺失")
             return
@@ -175,9 +176,9 @@ class Plugin(CW2Plugin):
             return
         try:
             device_id = data["device_id"]
-            self._credentials.set_token(device_id, data["device_token"])
             self._config.server_url = self._pending_server_url
             self._config.device_id = device_id
+            self._config.device_token = data["device_token"]
             self._config.organization_name = data["organization_name"]
             self._config.group_name = data["group_name"]
             self._config.poll_interval_seconds = data.get("poll_interval_seconds", 10)
@@ -185,8 +186,7 @@ class Plugin(CW2Plugin):
             self._config.last_error = ""
             self.api.config.save()
         except Exception as exc:
-            self._credentials.delete_token(data.get("device_id", ""))
-            self._set_error(f"无法保存系统凭据: {exc}")
+            self._set_error(f"无法保存配对信息: {exc}")
             self.pairResult.emit(False, self._config.last_error)
             return
         self.configChanged.emit()
@@ -297,7 +297,6 @@ class Plugin(CW2Plugin):
         if not success:
             self._set_error(error)
             return
-        self._credentials.delete_token(self._config.device_id)
         self._restore_policy(clear=True)
         defaults = CentralControlConfig(installation_id=self._config.installation_id)
         for field_name in type(self._config).model_fields:
@@ -399,7 +398,7 @@ class Plugin(CW2Plugin):
             elif command_type == "restart_app":
                 return {"command_id": command_id, "status": "succeeded"}, True
             elif command_type == "upload_diagnostics":
-                token = self._credentials.get_token(self._config.device_id)
+                token = self._config.device_token
                 if not token:
                     raise RuntimeError("设备凭据缺失")
                 self._worker.upload_diagnostics(
