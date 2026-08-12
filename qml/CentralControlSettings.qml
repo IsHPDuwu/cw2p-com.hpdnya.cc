@@ -45,7 +45,10 @@ PluginPage {
         groupName = backend.getGroupName()
         lastSyncTime = backend.getLastSyncTime()
         lastError = backend.getLastError()
-        if (!paired) serverUrlField.text = backend.getServerUrl()
+        if (!paired && !serverUrlField.text) {
+            const savedServerUrl = backend.getServerUrl()
+            if (savedServerUrl) serverUrlField.text = savedServerUrl
+        }
     }
 
     ColumnLayout {
