@@ -112,7 +112,7 @@ class Plugin(CW2Plugin):
                 "app_version": self._application_info().get("version", ""),
                 "plugin_version": PLUGIN_VERSION,
                 "platform": self._worker.platform_name(),
-                "capabilities": ["schedule", "policy", "notification", "command_ack"],
+                "capabilities": ["schedule", "policy", "notification", "command_ack", "actions"],
             },
         )
         self._pending_server_url = server_url
@@ -422,6 +422,13 @@ class Plugin(CW2Plugin):
                     duration=int(payload.get("duration", 8000)),
                     closable=bool(payload.get("closable", True)),
                 )
+            elif command_type == "trigger_action":
+                payload = command.get("payload", {})
+                action_id = str(payload.get("action_id", "")).strip()
+                if not action_id:
+                    raise ValueError("Action ID 不能为空")
+                self.api.actions.get(action_id).emit()
+                logger.info(f"[CentralControl] triggered action: {action_id}")
             else:
                 raise ValueError(f"不支持的命令: {command_type}")
             return {"command_id": command_id, "status": "succeeded"}, False
