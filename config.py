@@ -21,3 +21,7 @@ class CentralControlConfig(ConfigBaseModel):
     policy_original_values: dict = Field(default_factory=dict)
     pending_acknowledgements: list[dict] = Field(default_factory=list)
     completed_command_ids: list[str] = Field(default_factory=list)
+    pending_schedule_snapshot: dict = Field(default_factory=dict)
+    class_swap_original_config: dict = Field(default_factory=dict)
+    class_swap_original_overrides: list[dict] = Field(default_factory=list)
+    class_swap_active: bool = False

@@ -9,6 +9,7 @@ from PySide6.QtCore import QTimer, Signal, Slot
 
 from ClassWidgets.SDK import CW2Plugin, NotificationLevel, PluginAPI
 
+from class_swap import ClassSwapController
 from config import CentralControlConfig
 from worker import NetworkWorker
 
@@ -29,7 +30,9 @@ class Plugin(CW2Plugin):
         self._timer.timeout.connect(self.doSync)
         self._syncing = False
         self._sent_acknowledgements: list[dict] = []
+        self._sent_schedule_snapshot: dict = {}
         self._notification_provider = None
+        self._class_swap = ClassSwapController(api, self._config)
 
         self._worker.pairFinished.connect(self._on_pair_finished)
         self._worker.syncFinished.connect(self._on_sync_finished)
@@ -112,7 +115,10 @@ class Plugin(CW2Plugin):
                 "app_version": self._application_info().get("version", ""),
                 "plugin_version": PLUGIN_VERSION,
                 "platform": self._worker.platform_name(),
-                "capabilities": ["schedule", "policy", "notification", "command_ack", "actions"],
+                "capabilities": [
+                    "schedule", "policy", "notification", "command_ack", "actions",
+                    "schedule_snapshot", "class_swap",
+                ],
             },
         )
         self._pending_server_url = server_url
@@ -142,6 +148,7 @@ class Plugin(CW2Plugin):
         self._sent_acknowledgements = [
             dict(item) for item in self._config.pending_acknowledgements
         ]
+        self._sent_schedule_snapshot = dict(self._config.pending_schedule_snapshot)
         remaining = self.api.runtime.remaining_time
         runtime_title = self.api.runtime.current_title or ""
         if not runtime_title and self.api.runtime.current_subject:
@@ -164,6 +171,7 @@ class Plugin(CW2Plugin):
                 },
                 "acknowledgements": self._sent_acknowledgements,
                 "last_error": self._config.last_error,
+                "schedule_snapshot": self._sent_schedule_snapshot or None,
             },
         )
 
@@ -270,6 +278,11 @@ class Plugin(CW2Plugin):
                 item for command_id, item in merged_acknowledgements.items() if command_id
             ]
             self._config.completed_command_ids = completed_ids[-500:]
+            if (
+                self._sent_schedule_snapshot
+                and self._config.pending_schedule_snapshot == self._sent_schedule_snapshot
+            ):
+                self._config.pending_schedule_snapshot = {}
             self._config.cursor = data.get("cursor", self._config.cursor)
             self._config.poll_interval_seconds = data.get("poll_interval_seconds", 10)
             self._config.last_sync_time = datetime.now(timezone.utc).isoformat()
@@ -429,6 +442,30 @@ class Plugin(CW2Plugin):
                     raise ValueError("Action ID 不能为空")
                 self.api.actions.get(action_id).emit()
                 logger.info(f"[CentralControl] triggered action: {action_id}")
+            elif command_type == "request_schedule_snapshot":
+                payload = command.get("payload", {})
+                request_id = str(payload.get("request_id", "")).strip()
+                if not request_id:
+                    raise ValueError("课表上传请求 ID 为空")
+                schedule = self._class_swap.export_schedule()
+                if not schedule:
+                    raise RuntimeError("客户端当前没有可上传的课表")
+                self._config.pending_schedule_snapshot = {
+                    "request_id": request_id,
+                    "schedule": schedule,
+                }
+            elif command_type == "apply_class_swap":
+                payload = command.get("payload", {})
+                schedule = self._class_swap.export_schedule()
+                expected_hash = str(payload.get("schedule_hash", ""))
+                if expected_hash and self._class_swap.schedule_hash(schedule) != expected_hash:
+                    raise RuntimeError("客户端课表在上传后已发生变化，请重新获取课表")
+                applied = self._class_swap.apply(payload)
+                if not applied:
+                    raise RuntimeError("客户端未能应用临时换课")
+            elif command_type == "restore_class_swap":
+                if not self._class_swap.restore():
+                    raise RuntimeError("客户端未能恢复临时换课")
             else:
                 raise ValueError(f"不支持的命令: {command_type}")
             return {"command_id": command_id, "status": "succeeded"}, False
